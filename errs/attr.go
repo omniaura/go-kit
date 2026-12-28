@@ -1,6 +1,10 @@
 package errs
 
-import "github.com/rs/zerolog"
+import (
+	"reflect"
+
+	"github.com/rs/zerolog"
+)
 
 // Attr is a server-only key/value: logged and recorded, never sent to clients.
 type Attr struct {
@@ -56,6 +60,10 @@ func Any(key string, value any) Attr { return Attr{Key: key, Value: value} }
 
 func applyAttrs(e *zerolog.Event, attrs []Attr) *zerolog.Event {
 	for _, attr := range attrs {
+		if err := attr.Err(); err != nil {
+			e = applyCause(e, attr.Key, err)
+			continue
+		}
 		switch v := attr.Value.(type) {
 		case string:
 			e = e.Str(attr.Key, v)
@@ -76,4 +84,31 @@ func applyAttrs(e *zerolog.Event, attrs []Attr) *zerolog.Event {
 		}
 	}
 	return e
+}
+
+// applyCause logs an error through zerolog.ErrorMarshalFunc, so that a process
+// decides there how all its errors are logged, for example with Diagnose. An error
+// it gives back is logged by its text, even if it could log itself as an object.
+// By default that is the error itself, so the line has its text.
+func applyCause(e *zerolog.Event, key string, err error) *zerolog.Event {
+	if !e.Enabled() {
+		return e
+	}
+	switch form := zerolog.ErrorMarshalFunc(err).(type) {
+	case nil:
+		return e
+	case error:
+		// A nil pointer means "leave it out", and its Error may panic. Only the
+		// error itself can be one with a text: AddError has already read that.
+		if nilError(form) && (!nilError(err) || reflect.TypeOf(form) != reflect.TypeOf(err)) {
+			return e
+		}
+		return e.Str(key, form.Error())
+	case zerolog.LogObjectMarshaler:
+		return e.Object(key, form)
+	case string:
+		return e.Str(key, form)
+	default:
+		return e.Interface(key, form)
+	}
 }
