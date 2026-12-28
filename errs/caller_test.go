@@ -1,14 +1,19 @@
 package errs_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/omniaura/go-kit/errs"
+	"github.com/rs/zerolog"
 )
 
 // sliceError can't be compared with ==.
@@ -90,6 +95,32 @@ func TestRecordNamesTheCallerOfNew(t *testing.T) {
 	}{})
 	if got := recorded(t, made).Caller; !strings.HasPrefix(got, "github.com/omniaura/go-kit/errs_test/caller_test.go:") {
 		t.Errorf("generic: %q", got)
+	}
+}
+
+// Most 4xx errors have no record, so the line is all there is. The logger's own
+// caller field names this package.
+func TestTheLogLineNamesTheCallerOfNew(t *testing.T) {
+	bad := errs.NewFactory(http.StatusBadRequest, "bad request")
+	for name, send := range map[string]func(*errs.Error){
+		"Emit":  func(e *errs.Error) { e.Emit("test") },
+		"Abort": func(e *errs.Error) { e.Abort(httptest.NewRecorder()) },
+	} {
+		var out bytes.Buffer
+		made, at := bad.New(zerolog.New(&out).WithContext(t.Context())), line(t)
+		send(made)
+		var fields map[string]any
+		if err := json.Unmarshal(out.Bytes(), &fields); err != nil {
+			t.Fatalf("%s: %v: %s", name, err, out.String())
+		}
+		if fields["at"] != at {
+			t.Errorf("%s: at = %v, want %q", name, fields["at"], at)
+		}
+	}
+	var out bytes.Buffer
+	bad.New(zerolog.New(&out).Level(zerolog.Disabled).WithContext(t.Context())).Emit("test")
+	if out.Len() != 0 {
+		t.Errorf("a disabled logger wrote %s", out.String())
 	}
 }
 

@@ -149,6 +149,11 @@ func (e *Error) emit(source, msg string) {
 	if e.source != "" {
 		event = event.Str("error_source", e.source)
 	}
+	if event.Enabled() { // finding the name costs a little
+		if at := e.callers.String(); at != "" {
+			event = event.Str("at", at)
+		}
+	}
 	if e.action != ActionNone {
 		event = event.Str("action", string(e.action))
 	}

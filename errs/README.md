@@ -42,7 +42,7 @@ The client receives exactly:
 {"message":"Your saved provider key could not be read. Re-enter it to continue.","code":"provider_key_unreadable","ref":"d3k1q8a0p8m2","action":"update_settings","status":422}
 ```
 
-and the log line carries `error`, `provider`, `error_ref`, `severity` and
+and the log line carries `error`, `provider`, `error_ref`, `at` (the code that made the error), `severity` and
 `error_code`. No method copies an error's text into the response. The factory
 message is fixed when it is declared, so an internal detail can only reach a
 client if someone deliberately writes it into a message.
