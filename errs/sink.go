@@ -128,7 +128,7 @@ func record(ctx context.Context, r Record) {
 	}
 }
 
-func (e *Error) recordFor(severity Severity) Record {
+func (e *Error) recordFor(severity Severity, caller string) Record {
 	return Record{
 		Time:       time.Now(),
 		Upstream:   e.upstream,
@@ -138,7 +138,7 @@ func (e *Error) recordFor(severity Severity) Record {
 		Code:       e.code,
 		Message:    e.Message(),
 		Source:     e.source,
-		Caller:     e.callers.String(),
+		Caller:     caller,
 		Action:     e.action,
 		Attrs:      slices.Clone(e.logStack),
 		RetryAfter: e.retryAfter,
