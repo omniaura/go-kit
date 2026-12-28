@@ -14,14 +14,18 @@ import (
 // Record is what a Sink keeps about an error: the client view and the
 // server-only detail side by side, under the same Ref.
 type Record struct {
-	Time       time.Time
-	Upstream   *Upstream
-	Fields     map[string]string
-	Params     map[string]any
-	Ref        string
-	Code       string
-	Message    string
-	Source     string
+	Time     time.Time
+	Upstream *Upstream
+	Fields   map[string]string
+	Params   map[string]any
+	Ref      string
+	Code     string
+	Message  string
+	Source   string
+	// Caller is the code that made the error, e.g.
+	// "example.com/app/orders/pay.go:42". Packages called errs are skipped, as
+	// they make errors for others. Empty when it is not known.
+	Caller     string
 	Action     Action
 	Attrs      []Attr
 	RetryAfter time.Duration
@@ -134,6 +138,7 @@ func (e *Error) recordFor(severity Severity) Record {
 		Code:       e.code,
 		Message:    e.Message(),
 		Source:     e.source,
+		Caller:     e.callers.String(),
 		Action:     e.action,
 		Attrs:      slices.Clone(e.logStack),
 		RetryAfter: e.retryAfter,

@@ -5,7 +5,38 @@ import "github.com/rs/zerolog"
 // Attr is a server-only key/value: logged and recorded, never sent to clients.
 type Attr struct {
 	Value any
+	cause *cause // a pointer, so that Attr stays comparable whatever the error is
 	Key   string
+}
+
+// cause is the error whose text is an attribute's Value.
+type cause struct {
+	err  error
+	text string
+}
+
+func causeAttr(key string, err error) Attr {
+	c := &cause{err: err, text: err.Error()}
+	return Attr{Key: key, Value: c.text, cause: c}
+}
+
+// Err returns the error whose text AddError or AddErrors put in Value, or nil. A
+// Sink that must not keep error texts, which can repeat what a user wrote, stores
+// Diagnose(a.Err()) instead of Value, and never the text of Err itself or of what
+// it wraps, which can be an error added with AddPrivateError. Do that before
+// Record returns: the caller may still change the error.
+//
+// An error added with AddPrivateError has no Err: its Value is already a
+// Diagnostic. Neither has an attribute whose Value was replaced, for example to
+// take a text out.
+func (a Attr) Err() error {
+	if a.cause == nil {
+		return nil
+	}
+	if text, ok := a.Value.(string); !ok || text != a.cause.text {
+		return nil
+	}
+	return a.cause.err
 }
 
 // String creates a string attribute.
