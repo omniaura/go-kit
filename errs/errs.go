@@ -39,6 +39,7 @@ type Error struct {
 	// e.g. an upstream's Retry-After header.
 	retryAfter time.Duration
 	source     string
+	callers    callers
 	Status     uint16
 	severity   Severity
 	record     recordMode
@@ -150,7 +151,7 @@ func (e *Error) AddError(err error) *Error {
 		return e
 	}
 	e.causes = append(e.causes, err)
-	return e.AddAttrs(String("error", err.Error()))
+	return e.AddAttrs(causeAttr("error", err))
 }
 
 // AddErrors records several causes as error_0, error_1, ...
@@ -158,7 +159,7 @@ func (e *Error) AddErrors(errs ...error) *Error {
 	for i, err := range errs {
 		if err != nil {
 			e.causes = append(e.causes, err)
-			e.AddAttrs(String("error_"+strconv.Itoa(i), err.Error()))
+			e.AddAttrs(causeAttr("error_"+strconv.Itoa(i), err))
 		}
 	}
 	return e

@@ -167,7 +167,7 @@ func (e *Error) emit(source, msg string) {
 	}
 	event.Msg(msg)
 
-	if e.shouldRecord(severity) {
+	if e.shouldRecord(severity) && len(current().sinks) > 0 {
 		record(e.context(), e.recordFor(severity))
 	}
 }

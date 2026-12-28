@@ -112,7 +112,7 @@ func WithRetryPolicy(policy RetryPolicy) Option {
 
 // New makes an instance of the error for one occurrence.
 func (f ErrorFactory) New(ctx context.Context) *Error {
-	return &Error{
+	e := &Error{
 		ctx:      ctx,
 		Status:   f.status,
 		message:  f.message,
@@ -123,6 +123,8 @@ func (f ErrorFactory) New(ctx context.Context) *Error {
 		retry:    f.retry,
 		retrySet: f.retrySet,
 	}
+	e.callers.fill()
+	return e
 }
 
 // Status returns the HTTP status of errors of this kind.
