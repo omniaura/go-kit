@@ -13,7 +13,7 @@ import (
 type callers [8]uintptr
 
 // fill is called by New. Turning the frames into a name costs more, so that waits
-// until the error is recorded.
+// until the error is logged or recorded.
 func (c *callers) fill() { runtime.Callers(3, c[:]) } // Callers, fill, New
 
 var ownPackage = reflect.TypeFor[Error]().PkgPath()

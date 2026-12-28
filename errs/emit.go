@@ -56,7 +56,7 @@ func (e *Error) Abort(w http.ResponseWriter) bool {
 		if err != nil {
 			event = event.AnErr("write_error", err)
 		}
-		applyAttrs(event, e.logStack).Msg("client canceled the request")
+		applyAttrs(e.addPlace(event), e.logStack).Msg("client canceled the request")
 		e.emitted = true
 		return true
 	}
@@ -71,7 +71,7 @@ func (e *Error) Abort(w http.ResponseWriter) bool {
 			event := zerolog.Ctx(e.context()).Warn().Err(err).
 				Int("status", int(e.Status)).Str("error_code", e.code)
 			if e.causedByCancellation() {
-				applyAttrs(event, e.logStack).Msg("client gone while writing error response")
+				applyAttrs(e.addPlace(event), e.logStack).Msg("client gone while writing error response")
 				e.emitted = true
 				return true
 			}
@@ -82,6 +82,16 @@ func (e *Error) Abort(w http.ResponseWriter) bool {
 	}
 	e.emit("http", "request aborted: "+e.Message())
 	return true
+}
+
+// addPlace adds the code that made e to a line that is not written by emit.
+func (e *Error) addPlace(event *zerolog.Event) *zerolog.Event {
+	if event.Enabled() {
+		if at := e.callers.String(); at != "" {
+			return event.Str("error_at", at)
+		}
+	}
+	return event
 }
 
 // clientCanceled reports whether the request was cancelled by its client and
@@ -149,6 +159,14 @@ func (e *Error) emit(source, msg string) {
 	if e.source != "" {
 		event = event.Str("error_source", e.source)
 	}
+	recorded := e.shouldRecord(severity) && len(current().sinks) > 0
+	var at string
+	if event.Enabled() || recorded { // finding the name costs a little
+		at = e.callers.String()
+	}
+	if at != "" {
+		event = event.Str("error_at", at)
+	}
 	if e.action != ActionNone {
 		event = event.Str("action", string(e.action))
 	}
@@ -167,8 +185,8 @@ func (e *Error) emit(source, msg string) {
 	}
 	event.Msg(msg)
 
-	if e.shouldRecord(severity) && len(current().sinks) > 0 {
-		record(e.context(), e.recordFor(severity))
+	if recorded {
+		record(e.context(), e.recordFor(severity, at))
 	}
 }
 

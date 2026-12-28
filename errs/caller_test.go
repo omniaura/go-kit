@@ -1,14 +1,19 @@
 package errs_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/omniaura/go-kit/errs"
+	"github.com/rs/zerolog"
 )
 
 // sliceError can't be compared with ==.
@@ -90,6 +95,74 @@ func TestRecordNamesTheCallerOfNew(t *testing.T) {
 	}{})
 	if got := recorded(t, made).Caller; !strings.HasPrefix(got, "github.com/omniaura/go-kit/errs_test/caller_test.go:") {
 		t.Errorf("generic: %q", got)
+	}
+}
+
+// Most 4xx errors have no record, so the line is all there is. The logger's own
+// caller field names this package.
+func TestTheLogLineNamesTheCallerOfNew(t *testing.T) {
+	bad := errs.NewFactory(http.StatusBadRequest, "bad request")
+	for name, send := range map[string]func(*errs.Error){
+		"Emit":  func(e *errs.Error) { e.Emit("test") },
+		"Abort": func(e *errs.Error) { e.Abort(httptest.NewRecorder()) },
+	} {
+		var out bytes.Buffer
+		made, at := bad.New(zerolog.New(&out).With().Caller().Logger().WithContext(t.Context())), line(t)
+		send(made)
+		var fields map[string]any
+		if err := json.Unmarshal(out.Bytes(), &fields); err != nil {
+			t.Fatalf("%s: %v: %s", name, err, out.String())
+		}
+		if fields["error_at"] != at || strings.Count(out.String(), `"error_at":`) != 1 {
+			t.Errorf("%s: want one error_at %q in %s", name, at, out.String())
+		}
+		if caller, _ := fields["caller"].(string); !strings.Contains(caller, "emit.go:") {
+			t.Errorf("%s: the logger's caller = %q", name, caller)
+		}
+	}
+}
+
+// Those errors have no record either.
+func TestTheLinesOfAClientThatLeftNameTheCallerOfNew(t *testing.T) {
+	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(zerolog.New(&out).WithContext(t.Context()))
+	check := func(message, at string) {
+		t.Helper()
+		if got := out.String(); strings.Count(got, `"error_at":"`+at+`"`) != 1 || strings.Count(got, "error_at") != 1 || !strings.Contains(got, message) {
+			t.Errorf("want %q once, with %q, in %s", at, message, got)
+		}
+		out.Reset()
+	}
+	made, at := errs.Unknown.New(ctx), line(t)
+	made.AddError(context.Canceled).Abort(&goneWriter{})
+	check("client gone while writing error response", at)
+	cancel()
+	made, at = errs.Unknown.New(ctx), line(t)
+	made.AddError(context.Canceled).Abort(httptest.NewRecorder())
+	check("client canceled the request", at)
+}
+
+// A logger that leaves the line out gives a nil event. A Sink still gets the place.
+func TestALineThatIsLeftOutDoesNotCostTheRecordItsCaller(t *testing.T) {
+	var out bytes.Buffer
+	bad := errs.NewFactory(http.StatusBadRequest, "bad request")
+	for name, logger := range map[string]zerolog.Logger{
+		"level":   zerolog.New(&out).Level(zerolog.ErrorLevel),
+		"sampler": zerolog.New(&out).Sample(zerolog.RandomSampler(0)),
+	} {
+		ctx := logger.WithContext(t.Context())
+		if zerolog.Ctx(ctx).Warn().Enabled() {
+			t.Fatalf("%s: the logger writes warnings", name)
+		}
+		bad.New(ctx).Emit("test")
+		made, at := bad.New(ctx), line(t)
+		if got := recorded(t, made).Caller; got != at {
+			t.Errorf("%s: %q, want %q", name, got, at)
+		}
+		errs.ResetSinks()
+	}
+	if out.Len() != 0 {
+		t.Errorf("a line was written: %s", out.String())
 	}
 }
 

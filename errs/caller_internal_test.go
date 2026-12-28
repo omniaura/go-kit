@@ -1,8 +1,11 @@
 package errs
 
 import (
+	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
 )
 
 func TestWrappersAreNotTheCaller(t *testing.T) {
@@ -31,5 +34,16 @@ func helper(t *testing.T, depth int) *Error {
 func TestTheCallerBehindSeveralWrappers(t *testing.T) {
 	if got := helper(t, 5).callers.String(); !strings.HasPrefix(got, "testing/testing.go:") {
 		t.Errorf("caller = %q", got)
+	}
+}
+
+// With more wrappers than frames are kept, the place is not known.
+func TestAnUnknownCallerIsLeftOutOfTheLine(t *testing.T) {
+	e := helper(t, 10)
+	var out bytes.Buffer
+	e.ctx = zerolog.New(&out).WithContext(t.Context())
+	e.Record(false).Emit("test")
+	if out.Len() == 0 || strings.Contains(out.String(), "error_at") {
+		t.Errorf("line = %q", out.String())
 	}
 }
