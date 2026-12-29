@@ -3,8 +3,10 @@ package mapcache_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/omniaura/go-kit/mapcache"
@@ -150,6 +152,137 @@ func TestMapCache_Get(t *testing.T) {
 		_, err = mc.Get("test", updater)
 		if err != expectedErr {
 			t.Errorf("expected error %v, got %v", expectedErr, err)
+		}
+	})
+}
+
+func TestMapCache_GetConcurrentLoads(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stale     bool
+		err       error
+		newOpts   []mapcache.OptFunc
+		getOpts   []mapcache.OptFunc
+		wantCalls int32
+	}{
+		{name: "missing", wantCalls: 1},
+		{name: "stale", stale: true, wantCalls: 1},
+		{name: "failed", err: errors.New("load failed"), wantCalls: 1},
+		{name: "cache opt-out", newOpts: []mapcache.OptFunc{mapcache.WithIndependentLoads()}, wantCalls: 100},
+		{name: "call opt-out", getOpts: []mapcache.OptFunc{mapcache.WithIndependentLoads()}, wantCalls: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mc, err := mapcache.New[string, int](append(tc.newOpts, mapcache.WithTTL(time.Hour))...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.stale {
+					mc.Set("key", 1)
+					time.Sleep(time.Hour)
+				}
+				var calls atomic.Int32
+				release := make(chan struct{})
+				for range 100 {
+					go func() {
+						v, err := mc.Get("key", func() (int, error) {
+							calls.Add(1)
+							<-release
+							return 42, tc.err
+						}, tc.getOpts...)
+						if v != 42 || err != tc.err {
+							t.Errorf("Get = (%d, %v), want (42, %v)", v, err, tc.err)
+						}
+					}()
+				}
+				// Every caller is blocked on either the loader or its result.
+				synctest.Wait()
+				if v, err := mc.Get("other", func() (int, error) { return 9, nil }); v != 9 || err != nil {
+					t.Errorf("other key = (%d, %v), want (9, nil)", v, err)
+				}
+				close(release)
+				synctest.Wait()
+				if n := calls.Load(); n != tc.wantCalls {
+					t.Errorf("loader ran %d times, want %d", n, tc.wantCalls)
+				}
+				item, ok := mc.At("key")
+				if tc.err == nil {
+					if !ok || item.V != 42 {
+						t.Errorf("cached item = (%v, %t), want 42", item, ok)
+					}
+				} else if ok {
+					t.Error("failed load was cached")
+				} else if v, err := mc.Get("key", func() (int, error) { return 7, nil }); v != 7 || err != nil {
+					t.Errorf("retry = (%d, %v), want (7, nil)", v, err)
+				}
+			})
+		})
+	}
+}
+
+func TestMapCache_GetLoaderPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mc, err := mapcache.New[string, int]()
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		for range 2 {
+			go func() {
+				defer func() {
+					if p := recover(); p != "failed" {
+						t.Errorf("recovered %v, want loader panic", p)
+					}
+				}()
+				mc.Get("key", func() (int, error) {
+					<-release
+					panic("failed")
+				})
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if v, err := mc.Get("key", func() (int, error) { return 7, nil }); v != 7 || err != nil {
+			t.Errorf("retry after panic = (%d, %v), want (7, nil)", v, err)
+		}
+	})
+}
+
+func TestMapCache_GetLoaderGoexit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mc, err := mapcache.New[string, int]()
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		var exits atomic.Int32
+		go func() {
+			defer exits.Add(1)
+			mc.Get("key", func() (int, error) {
+				<-release
+				runtime.Goexit()
+				return 0, nil
+			})
+			t.Error("loader returned after Goexit")
+		}()
+		synctest.Wait()
+		go func() {
+			defer exits.Add(1)
+			v, err := mc.Get("key", func() (int, error) { return 1, nil })
+			t.Errorf("waiter returned (%d, %v) after loader Goexit", v, err)
+		}()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if exits.Load() != 2 {
+			t.Error("loader and waiter did not both exit")
+		}
+		if _, ok := mc.At("key"); ok {
+			t.Error("abandoned load was cached")
+		}
+		if v, err := mc.Get("key", func() (int, error) { return 7, nil }); v != 7 || err != nil {
+			t.Errorf("retry after Goexit = (%d, %v), want (7, nil)", v, err)
 		}
 	})
 }

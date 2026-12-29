@@ -5,16 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"runtime"
 	"sync"
 	"time"
 )
 
 type MapCache[K comparable, V any] struct {
-	m          map[K]Item[V]
-	refreshing map[K]struct{}
-	mu         sync.RWMutex
-	TTL        time.Duration
-	cleanupCtx context.Context
+	m                map[K]Item[V]
+	refreshing       map[K]struct{}
+	loading          map[K]*pendingLoad[V]
+	mu               sync.RWMutex
+	TTL              time.Duration
+	cleanupCtx       context.Context
+	independentLoads bool
+}
+
+type pendingLoad[V any] struct {
+	done       chan struct{}
+	value      V
+	err        error
+	panicValue any
+	returned   bool
 }
 
 type Item[V any] struct {
@@ -23,10 +34,11 @@ type Item[V any] struct {
 }
 
 type options struct {
-	TTL             *time.Duration
-	Size            *int
-	CleanupInterval *time.Duration
-	CleanupCtx      context.Context
+	TTL              *time.Duration
+	Size             *int
+	CleanupInterval  *time.Duration
+	CleanupCtx       context.Context
+	IndependentLoads bool
 }
 
 type OptFunc func(*options) error
@@ -39,6 +51,15 @@ type swrOptions[K comparable, V any] struct {
 }
 
 type SWROptFunc[K comparable, V any] func(*swrOptions[K, V]) error
+
+// WithIndependentLoads lets concurrent Get calls run their own loaders on a
+// miss or stale entry. Pass it to New for the whole cache or to a single Get.
+func WithIndependentLoads() OptFunc {
+	return func(o *options) error {
+		o.IndependentLoads = true
+		return nil
+	}
+}
 
 func WithSize(size int) OptFunc {
 	return func(o *options) error {
@@ -116,6 +137,7 @@ func New[K comparable, V any](opts ...OptFunc) (*MapCache[K, V], error) {
 		mc.m = make(map[K]Item[V])
 	}
 	mc.refreshing = make(map[K]struct{})
+	mc.independentLoads = o.IndependentLoads
 	if o.TTL != nil {
 		mc.TTL = *o.TTL
 	}
@@ -156,6 +178,10 @@ func (mc *MapCache[K, V]) cleanupRoutine(ctx context.Context, interval time.Dura
 	return nil
 }
 
+// Get returns a fresh cached value or loads one with up. Concurrent loads for
+// the same key share the first caller's result, including any error. A panic
+// or runtime.Goexit in up also propagates to the waiting goroutines. A loader
+// must not recursively call Get on its own key without WithIndependentLoads.
 func (mc *MapCache[K, V]) Get(key K, up func() (V, error), opts ...OptFunc) (V, error) {
 	var o options
 	for _, opt := range opts {
@@ -165,46 +191,68 @@ func (mc *MapCache[K, V]) Get(key K, up func() (V, error), opts ...OptFunc) (V, 
 		}
 	}
 
-	mc.mu.RLock()
-	item, ok := mc.m[key]
-	mc.mu.RUnlock()
-	now := time.Now()
-	if !ok {
-		newVal, err := up()
-		if err != nil {
-			return newVal, err
-		}
-		mc.mu.Lock()
-		mc.m[key] = Item[V]{
-			V:         newVal,
-			UpdatedAt: now,
-		}
-		mc.mu.Unlock()
-		return newVal, nil
-	}
 	ttl := mc.TTL
 	if o.TTL != nil {
 		ttl = *o.TTL
 	}
+	item, ok := mc.At(key)
+	now := time.Now()
+	if ok && !isStale(now, item, ttl) {
+		return item.V, nil
+	}
+	load := func() (V, error) {
+		value, err := up()
+		if err == nil {
+			mc.set(key, value, now)
+		}
+		return value, err
+	}
+	if mc.independentLoads || o.IndependentLoads {
+		return load()
+	}
+	return mc.loadOnce(key, ttl, load)
+}
 
-	if ttl == 0 {
-		return item.V, nil
-	}
-	age := now.Sub(item.UpdatedAt)
-	if age < ttl {
-		return item.V, nil
-	}
-	newVal, err := up()
-	if err != nil {
-		return newVal, err
-	}
+func (mc *MapCache[K, V]) loadOnce(key K, ttl time.Duration, load func() (V, error)) (V, error) {
 	mc.mu.Lock()
-	mc.m[key] = Item[V]{
-		V:         newVal,
-		UpdatedAt: now,
+	// A load may have completed since the read in Get.
+	if item, ok := mc.m[key]; ok && !isStale(time.Now(), item, ttl) {
+		mc.mu.Unlock()
+		return item.V, nil
 	}
+	if pending := mc.loading[key]; pending != nil {
+		mc.mu.Unlock()
+		<-pending.done
+		if pending.panicValue != nil {
+			panic(pending.panicValue)
+		}
+		// Goexit runs defers but neither returns a result nor raises a panic.
+		if !pending.returned {
+			runtime.Goexit()
+		}
+		return pending.value, pending.err
+	}
+	if mc.loading == nil {
+		mc.loading = make(map[K]*pendingLoad[V])
+	}
+	pending := &pendingLoad[V]{done: make(chan struct{})}
+	mc.loading[key] = pending
 	mc.mu.Unlock()
-	return newVal, nil
+
+	// Closing done publishes the outcome even if up never returns normally.
+	defer func() {
+		pending.panicValue = recover()
+		mc.mu.Lock()
+		delete(mc.loading, key)
+		close(pending.done)
+		mc.mu.Unlock()
+		if pending.panicValue != nil {
+			panic(pending.panicValue)
+		}
+	}()
+	pending.value, pending.err = load()
+	pending.returned = true
+	return pending.value, pending.err
 }
 
 // GetSWR returns the cached value immediately when it is stale and refreshes
