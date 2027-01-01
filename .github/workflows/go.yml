@@ -17,18 +17,19 @@ on:
           - amd64
           - arm64
 
+# All modules now declare Go 1.27. errs and net/hit use its generic methods.
+env:
+  GO_VERSION: '1.27.1'
+
 jobs:
   test:
     if: ${{ github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     env:
       GOTOOLCHAIN: local
-    strategy:
-      fail-fast: false
-      matrix:
-        # Every module requires Go 1.27; errs and net/hit use its generic methods.
-        go-version:
-          - '1.27.1'
+    outputs:
+      modules: ${{ steps.modules.outputs.paths }}
+      count: ${{ steps.modules.outputs.count }}
 
     steps:
       - name: Check out repository
@@ -37,10 +38,63 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go-version }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: List modules for standalone checks
+        id: modules
+        run: |
+          paths=$(go work edit -json go.work | jq -ce '[.Use[].DiskPath] | select(length > 0)')
+          echo "paths=$paths" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq length <<< "$paths")" >> "$GITHUB_OUTPUT"
 
       - name: Run workspace tests
         run: ./scripts/test-all.sh
+
+  standalone:
+    needs: test
+    if: ${{ !cancelled() && needs.test.outputs.modules != '' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.test.outputs.modules) }}
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: ${{ matrix.module }}/go.mod
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go test -race ./...
+      # Keep existing findings out of unrelated PRs.
+      - uses: golangci/golangci-lint-action@v10
+        if: github.event_name == 'pull_request'
+        with:
+          version: v2.16.0
+          working-directory: ${{ matrix.module }}
+          args: --new-from-rev=${{ github.event.pull_request.base.sha }} ./...
+
+  standalone-result:
+    needs: [test, standalone]
+    if: ${{ !cancelled() && needs.test.outputs.count != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report standalone checks
+        env:
+          COUNT: ${{ needs.test.outputs.count }}
+          RESULT: ${{ needs.standalone.result }}
+        run: |
+          echo "Standalone checks for $COUNT modules: $RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$RESULT" = success
 
   benchmark-amd64:
     name: Benchmarks (linux/amd64)

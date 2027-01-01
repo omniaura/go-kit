@@ -5,8 +5,8 @@ github.com/mattn/go-colorable v0.1.13/go.mod h1:7S9/ev0klgBDR4GtXTXX8a3vIGJpMovk
 github.com/mattn/go-isatty v0.0.16/go.mod h1:kYGgaQfpe5nmfYZH+SKPsOc2e4SrIfOl2e/yFXSvRLM=
 github.com/mattn/go-isatty v0.0.19 h1:JITubQf0MOLdlGRuRq+jtsDlekdYPia9ZFsB8h/APPA=
 github.com/mattn/go-isatty v0.0.19/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
-github.com/omniaura/go-kit/errs v0.0.0-20260926193845-c1c53aaf182d h1:AsxgEb1g9CHo01LX4oHAC6Q1OztKxWWOiqhnfRqxD9E=
-github.com/omniaura/go-kit/errs v0.0.0-20260926193845-c1c53aaf182d/go.mod h1:9g2zYhdRaMLKV3lhL1LTFsTEbJnRHo+7nX7vwxGKJY8=
+github.com/omniaura/go-kit/errs v0.0.0-20261228040728-15f3f5822e11 h1:qNwxaxic7bgHiizkXd6gZ02Mri06PiiUdu1YDK7CqKM=
+github.com/omniaura/go-kit/errs v0.0.0-20261228040728-15f3f5822e11/go.mod h1:9g2zYhdRaMLKV3lhL1LTFsTEbJnRHo+7nX7vwxGKJY8=
 github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 github.com/rs/xid v1.6.0 h1:fV591PaemRlL6JfRxGDEPl69wICngIQ3shQtzfy2gxU=
 github.com/rs/xid v1.6.0/go.mod h1:7XoLgs4eV+QndskICGsho+ADou8ySMSjJKDIan90Nz0=
